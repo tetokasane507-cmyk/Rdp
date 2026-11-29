@@ -19,30 +19,22 @@ jobs:
           $folder = "C:\Program Files (x86)\AnyDesk"
           $exe = Join-Path $folder "AnyDesk.exe"
 
-          Write-Host "Descargando AnyDesk..."
           Invoke-WebRequest "https://download.anydesk.com/AnyDesk.exe" -OutFile $installer
 
-          if (!(Test-Path $installer)) {
-            throw "No se descargó el instalador."
-          }
-
-          Write-Host "Instalando..."
           $p = Start-Process $installer `
             -ArgumentList "--install `"$folder`" --silent --start-with-win" `
             -PassThru
 
           if (!$p.WaitForExit(120000)) {
             Stop-Process -Id $p.Id -Force
-            throw "Instalación excedió 120 segundos."
+            throw "La instalación excedió el tiempo límite."
           }
 
           if (!(Test-Path $exe)) {
-            throw "No existe AnyDesk.exe."
+            throw "No se encontró AnyDesk.exe."
           }
 
-          Write-Host "Instalación completada."
-
-      - name: Iniciar servicio
+      - name: Iniciar servicio AnyDesk
         shell: pwsh
         run: |
           $service = Get-Service AnyDesk -ErrorAction SilentlyContinue
@@ -51,41 +43,49 @@ jobs:
             Start-Service AnyDesk
           }
 
-          Get-Service AnyDesk -ErrorAction SilentlyContinue |
-            Format-List Name, Status, StartType
+          Start-Sleep -Seconds 5
 
-      - name: Verificar ejecutable e ID
+      - name: Configurar acceso desatendido
         shell: pwsh
+        env:
+          ANYDESK_PASSWORD: ${{ secrets.ANYDESK_PASSWORD }}
         run: |
           $exe = "C:\Program Files (x86)\AnyDesk\AnyDesk.exe"
 
-          Write-Host "Archivo:"
-          Get-Item $exe | Select-Object FullName, Length
+          if ([string]::IsNullOrWhiteSpace($env:ANYDESK_PASSWORD)) {
+            throw "Falta el secreto ANYDESK_PASSWORD."
+          }
 
-          Write-Host "Versión del archivo:"
-          (Get-Item $exe).VersionInfo |
-            Format-List FileVersion, ProductVersion
+          $env:ANYDESK_PASSWORD |
+            & $exe --set-password _unattended_access
 
-          Write-Host "Consultando ID..."
-          $process = Start-Process `
-            -FilePath $exe `
+          Start-Sleep -Seconds 3
+
+      - name: Consultar ID de AnyDesk
+        shell: pwsh
+        run: |
+          $exe = "C:\Program Files (x86)\AnyDesk\AnyDesk.exe"
+          $output = "$env:TEMP\anydesk-id.txt"
+          $errors = "$env:TEMP\anydesk-error.txt"
+
+          $p = Start-Process -FilePath $exe `
             -ArgumentList "--get-id" `
             -PassThru `
-            -RedirectStandardOutput "$env:TEMP\anydesk-id.txt" `
-            -RedirectStandardError "$env:TEMP\anydesk-error.txt"
+            -RedirectStandardOutput $output `
+            -RedirectStandardError $errors
 
-          if (!$process.WaitForExit(15000)) {
-            Stop-Process -Id $process.Id -Force
-            throw "AnyDesk no respondió al consultar el ID."
+          if (!$p.WaitForExit(15000)) {
+            Stop-Process -Id $p.Id -Force
+            throw "AnyDesk no respondió."
           }
 
-          $id = Get-Content "$env:TEMP\anydesk-id.txt" -Raw
-          $errorText = Get-Content "$env:TEMP\anydesk-error.txt" -Raw
+          $id = (Get-Content $output -Raw).Trim()
 
-          Write-Host "ID: $id"
-          if ($errorText) {
-            Write-Host "Diagnóstico: $errorText"
+          if (!$id) {
+            throw "No se pudo obtener el ID de AnyDesk."
           }
+
+          Write-Host "ID DE ANYDESK: $id"
 
       - name: Instalar Discord
         shell: pwsh
@@ -99,8 +99,6 @@ jobs:
             if ($LASTEXITCODE -ne 0) {
               Write-Warning "Discord no pudo instalarse."
             }
-          } else {
-            Write-Warning "Winget no disponible."
           }
 
       - name: Iniciar Rokori
@@ -110,16 +108,14 @@ jobs:
             "installers\RokoriStudioInstaller.exe"
 
           if (Test-Path $rokori) {
-            Start-Process $rokori
-            Write-Host "Rokori iniciado."
+            Start-Process -FilePath $rokori
           } else {
-            Write-Warning "No se encontró Rokori."
+            Write-Warning "No se encontró el instalador de Rokori."
           }
 
-      - name: Mantener ejecución
+      - name: Mantener Windows activo
         shell: pwsh
         run: |
-          Write-Host "Runner activo."
           while ($true) {
             Start-Sleep -Seconds 60
           }
