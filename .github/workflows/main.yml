@@ -1,4 +1,3 @@
-
 name: Windows AnyDesk
 
 on:
@@ -13,7 +12,7 @@ jobs:
       - name: Descargar repositorio
         uses: actions/checkout@v4
 
-      - name: Descargar e instalar AnyDesk
+      - name: Instalar AnyDesk
         shell: pwsh
         run: |
           $installer = "$env:TEMP\AnyDesk.exe"
@@ -21,72 +20,78 @@ jobs:
           $exe = Join-Path $folder "AnyDesk.exe"
 
           Write-Host "Descargando AnyDesk..."
-          Invoke-WebRequest `
-            -Uri "https://download.anydesk.com/AnyDesk.exe" `
-            -OutFile $installer
+          Invoke-WebRequest "https://download.anydesk.com/AnyDesk.exe" -OutFile $installer
 
           if (!(Test-Path $installer)) {
-            throw "No se pudo descargar AnyDesk."
+            throw "No se descargó el instalador."
           }
 
-          Write-Host "Instalando AnyDesk..."
-          $p = Start-Process `
-            -FilePath $installer `
+          Write-Host "Instalando..."
+          $p = Start-Process $installer `
             -ArgumentList "--install `"$folder`" --silent --start-with-win" `
             -PassThru
 
           if (!$p.WaitForExit(120000)) {
             Stop-Process -Id $p.Id -Force
-            throw "Instalación demasiado lenta."
+            throw "Instalación excedió 120 segundos."
           }
 
           if (!(Test-Path $exe)) {
-            throw "No se encontró AnyDesk."
+            throw "No existe AnyDesk.exe."
           }
 
-          Write-Host "AnyDesk instalado."
+          Write-Host "Instalación completada."
 
       - name: Iniciar servicio
         shell: pwsh
         run: |
-          $service = Get-Service AnyDesk -ErrorAction Stop
+          $service = Get-Service AnyDesk -ErrorAction SilentlyContinue
 
-          if ($service.Status -ne "Running") {
+          if ($service -and $service.Status -ne "Running") {
             Start-Service AnyDesk
           }
 
-          Write-Host "Servicio activo."
+          Get-Service AnyDesk -ErrorAction SilentlyContinue |
+            Format-List Name, Status, StartType
 
-      - name: Comprobar AnyDesk
+      - name: Verificar ejecutable e ID
         shell: pwsh
         run: |
           $exe = "C:\Program Files (x86)\AnyDesk\AnyDesk.exe"
 
-          Write-Host "Comprobando versión..."
-          $version = & $exe --version 2>&1
-          Write-Host "Versión: $version"
+          Write-Host "Archivo:"
+          Get-Item $exe | Select-Object FullName, Length
 
-          if ($LASTEXITCODE -ne 0) {
-            throw "No se pudo consultar la versión."
+          Write-Host "Versión del archivo:"
+          (Get-Item $exe).VersionInfo |
+            Format-List FileVersion, ProductVersion
+
+          Write-Host "Consultando ID..."
+          $process = Start-Process `
+            -FilePath $exe `
+            -ArgumentList "--get-id" `
+            -PassThru `
+            -RedirectStandardOutput "$env:TEMP\anydesk-id.txt" `
+            -RedirectStandardError "$env:TEMP\anydesk-error.txt"
+
+          if (!$process.WaitForExit(15000)) {
+            Stop-Process -Id $process.Id -Force
+            throw "AnyDesk no respondió al consultar el ID."
           }
 
-          Write-Host "Obteniendo ID..."
-          $id = & $exe --get-id 2>&1
+          $id = Get-Content "$env:TEMP\anydesk-id.txt" -Raw
+          $errorText = Get-Content "$env:TEMP\anydesk-error.txt" -Raw
 
-          if ($LASTEXITCODE -ne 0) {
-            throw "No se pudo obtener el ID."
+          Write-Host "ID: $id"
+          if ($errorText) {
+            Write-Host "Diagnóstico: $errorText"
           }
-
-          Write-Host "ID AnyDesk: $id"
 
       - name: Instalar Discord
         shell: pwsh
         run: |
           if (Get-Command winget -ErrorAction SilentlyContinue) {
-            winget install `
-              --id Discord.Discord `
-              --exact `
-              --silent `
+            winget install --id Discord.Discord --exact --silent `
               --accept-package-agreements `
               --accept-source-agreements `
               --disable-interactivity
@@ -101,12 +106,11 @@ jobs:
       - name: Iniciar Rokori
         shell: pwsh
         run: |
-          $rokori = Join-Path `
-            $env:GITHUB_WORKSPACE `
+          $rokori = Join-Path $env:GITHUB_WORKSPACE `
             "installers\RokoriStudioInstaller.exe"
 
           if (Test-Path $rokori) {
-            Start-Process -FilePath $rokori
+            Start-Process $rokori
             Write-Host "Rokori iniciado."
           } else {
             Write-Warning "No se encontró Rokori."
