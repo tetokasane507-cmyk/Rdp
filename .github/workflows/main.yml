@@ -1,11 +1,8 @@
 
-name: Windows AnyDesk RDP
+name: Windows AnyDesk
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - main
 
 jobs:
   windows:
@@ -16,22 +13,7 @@ jobs:
       - name: Descargar repositorio
         uses: actions/checkout@v4
 
-      - name: Configurar contraseña de Windows
-        shell: pwsh
-        env:
-          RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
-        run: |
-          if ([string]::IsNullOrWhiteSpace($env:RDP_PASSWORD)) {
-            throw "Falta el secreto RDP_PASSWORD."
-          }
-
-          net user $env:USERNAME $env:RDP_PASSWORD
-
-          if ($LASTEXITCODE -ne 0) {
-            throw "No se pudo configurar la contraseña."
-          }
-
-      - name: Descargar e instalar AnyDesk
+      - name: Instalar AnyDesk
         shell: pwsh
         run: |
           $installer = "$env:TEMP\AnyDesk.exe"
@@ -48,23 +30,23 @@ jobs:
           }
 
           Write-Host "Instalando AnyDesk..."
-          $process = Start-Process `
+          $p = Start-Process `
             -FilePath $installer `
-            -ArgumentList "--install `"$folder`" --silent" `
+            -ArgumentList "--install `"$folder`" --silent --start-with-win" `
             -PassThru
 
-          if (!$process.WaitForExit(120000)) {
-            Stop-Process -Id $process.Id -Force
-            throw "La instalación superó los 120 segundos."
+          if (!$p.WaitForExit(120000)) {
+            Stop-Process -Id $p.Id -Force
+            throw "La instalación superó los 2 minutos."
           }
 
           if (!(Test-Path $exe)) {
-            throw "No se encontró AnyDesk después de instalar."
+            throw "No se encontró AnyDesk instalado."
           }
 
           Write-Host "AnyDesk instalado."
 
-      - name: Comprobar servicio de AnyDesk
+      - name: Iniciar servicio AnyDesk
         shell: pwsh
         run: |
           $service = Get-Service -Name AnyDesk `
@@ -74,9 +56,9 @@ jobs:
             if ($service.Status -ne "Running") {
               Start-Service -Name AnyDesk
             }
-            Write-Host "Servicio AnyDesk: activo."
+            Write-Host "Servicio iniciado."
           } else {
-            Write-Warning "No se encontró el servicio AnyDesk."
+            Write-Warning "No se encontró el servicio."
           }
 
       - name: Configurar acceso desatendido
@@ -97,20 +79,20 @@ jobs:
           Write-Host "Configurando acceso desatendido..."
 
           $env:ANYDESK_PASSWORD |
-            & $exe --set-password
+            & $exe --set-password _unattended_access
 
           $result = $LASTEXITCODE
 
           if ($result -ne 0) {
-            throw "Falló la configuración de AnyDesk. Código: $result"
+            throw "Falló la configuración. Código: $result"
           }
 
-          Write-Host "Comando de contraseña aceptado."
+          Write-Host "Acceso desatendido configurado."
 
           $id = (& $exe --get-id | Out-String).Trim()
 
           if ([string]::IsNullOrWhiteSpace($id)) {
-            throw "No se pudo obtener el ID de AnyDesk."
+            throw "No se pudo obtener el ID."
           }
 
           Write-Host "ID de AnyDesk: $id"
@@ -142,16 +124,16 @@ jobs:
             "installers\RokoriStudioInstaller.exe"
 
           if (Test-Path $rokori) {
-            Write-Host "Iniciando instalador de Rokori..."
+            Write-Host "Iniciando Rokori..."
             Start-Process -FilePath $rokori
           } else {
             Write-Warning "No se encontró el instalador de Rokori."
           }
 
-      - name: Mantener sesión activa
+      - name: Mantener ejecución activa
         shell: pwsh
         run: |
-          Write-Host "Windows está activo."
+          Write-Host "Workflow activo."
           while ($true) {
             Start-Sleep -Seconds 60
           }
