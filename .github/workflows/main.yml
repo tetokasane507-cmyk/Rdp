@@ -1,209 +1,96 @@
 
-name: RDP
+name: Windows AnyDesk
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - main
 
 jobs:
-  secure-rdp:
+  windows:
     runs-on: windows-2022
-    timeout-minutes: 3600
+    timeout-minutes: 360
 
     steps:
-      - name: Download Repository
+      - name: Descargar el repositorio
         uses: actions/checkout@v4
 
-      - name: Configure RDP and Windows Login
-        shell: powershell
-        run: |
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name fDenyTSConnections -Value 0
-
-          # Desactivar NLA para intentar llegar a la pantalla de inicio de Windows.
-          # Reduce la seguridad: mantener el acceso limitado a Tailscale.
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name UserAuthentication -Value 0
-
-          Set-Service TermService -StartupType Automatic
-          Start-Service TermService
-
-          New-NetFirewallRule `
-            -DisplayName "RDP-Tailscale" `
-            -Direction Inbound `
-            -Protocol TCP `
-            -LocalPort 3389 `
-            -RemoteAddress 100.64.0.0/10 `
-            -Action Allow
-
-      - name: Create RDP User
-        shell: powershell
+      - name: Configurar contraseña de Windows
+        shell: pwsh
         env:
           RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:RDP_PASSWORD)) {
-            throw "RDP_PASSWORD secret is missing."
+            throw "Falta configurar el secreto RDP_PASSWORD"
           }
 
-          $securePass = ConvertTo-SecureString $env:RDP_PASSWORD -AsPlainText -Force
+          $user = $env:USERNAME
+          net user $user $env:RDP_PASSWORD
+          if ($LASTEXITCODE -ne 0) {
+            throw "No se pudo configurar la contraseña de Windows"
+          }
 
-          New-LocalUser -Name "RDP" -Password $securePass -AccountNeverExpires
-
-          Add-LocalGroupMember -Group "Administrators" -Member "RDP"
-          Add-LocalGroupMember -Group "Remote Desktop Users" -Member "RDP"
-
-          Write-Host "RDP user created."
-
-      - name: Prepare Rokori
-        shell: powershell
+      - name: Instalar AnyDesk y activar acceso desatendido
+        shell: pwsh
+        env:
+          ANYDESK_PASSWORD: ${{ secrets.ANYDESK_PASSWORD }}
         run: |
-          $source = "$env:GITHUB_WORKSPACE\installers\RokoriStudioInstaller.exe"
-
-          if (!(Test-Path $source)) {
-            throw "Rokori installer not found."
+          if ([string]::IsNullOrWhiteSpace($env:ANYDESK_PASSWORD)) {
+            throw "Falta configurar el secreto ANYDESK_PASSWORD"
           }
 
-          New-Item -ItemType Directory -Path "C:\Users\RDP\Downloads" -Force | Out-Null
+          $installer = "$env:TEMP\AnyDesk.exe"
+          Invoke-WebRequest "https://download.anydesk.com/AnyDesk.exe" -OutFile $installer
 
-          Copy-Item $source "C:\Users\RDP\Downloads\RokoriStudioInstaller.exe" -Force
-
-          Write-Host "Rokori installer prepared."
-
-      - name: Prepare Discord and Rokori First Login
-        shell: powershell
-        run: |
-          $script = "C:\ProgramData\RDP-FirstLogin.ps1"
-
-          @'
-          $ErrorActionPreference = "Stop"
-
-          $downloads = "$env:USERPROFILE\Downloads"
-          $discord = "$downloads\DiscordSetup.exe"
-          $rokori = "$downloads\RokoriStudioInstaller.exe"
-          $log = "$downloads\RDP-App-Install.log"
-
-          New-Item -ItemType Directory -Path $downloads -Force | Out-Null
-
-          try {
-              Add-Content $log "Starting application installation..."
-
-              # Discord
-              Invoke-WebRequest `
-                -Uri "https://discord.com/api/download?platform=win" `
-                -OutFile $discord
-
-              Add-Content $log "Starting Discord installer..."
-              Start-Process -FilePath $discord -Wait
-
-              Add-Content $log "Discord installer finished."
-
-              # Rokori
-              if (!(Test-Path $rokori)) {
-                  throw "Rokori installer not found."
-              }
-
-              Add-Content $log "Starting Rokori installer..."
-              Start-Process -FilePath $rokori -Wait
-
-              Add-Content $log "Rokori installer finished."
-          }
-          catch {
-              Add-Content $log "INSTALLATION ERROR: $_"
-          }
-          finally {
-              Add-Content $log "First login installation task finished."
-              Unregister-ScheduledTask -TaskName "RDP-FirstLogin-Apps" -Confirm:$false -ErrorAction SilentlyContinue
-          }
-          '@ | Set-Content $script -Encoding UTF8
-
-          $action = New-ScheduledTaskAction `
-            -Execute "powershell.exe" `
-            -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$script`""
-
-          $trigger = New-ScheduledTaskTrigger -AtLogOn -User "$env:COMPUTERNAME\RDP"
-
-          $principal = New-ScheduledTaskPrincipal `
-            -UserId "$env:COMPUTERNAME\RDP" `
-            -LogonType Interactive `
-            -RunLevel Highest
-
-          Register-ScheduledTask `
-            -TaskName "RDP-FirstLogin-Apps" `
-            -Action $action `
-            -Trigger $trigger `
-            -Principal $principal `
-            -Force | Out-Null
-
-      - name: Install Tailscale
-        shell: powershell
-        run: |
-          $url = "https://pkgs.tailscale.com/stable/tailscale-setup-1.82.0-amd64.msi"
-          $file = "$env:TEMP\tailscale.msi"
-
-          Invoke-WebRequest -Uri $url -OutFile $file
-
-          Start-Process msiexec.exe `
-            -ArgumentList "/i", "`"$file`"", "/quiet", "/norestart" `
+          Start-Process -FilePath $installer `
+            -ArgumentList '--install "C:\Program Files (x86)\AnyDesk" --start-with-win --silent --create-shortcuts' `
             -Wait
 
-          Remove-Item $file -Force
+          $anydesk = "C:\Program Files (x86)\AnyDesk\AnyDesk.exe"
 
-      - name: Establish Tailscale Connection
-        shell: powershell
-        env:
-          TS_AUTHKEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
+          if (!(Test-Path $anydesk)) {
+            throw "No se encontró AnyDesk después de instalarlo"
+          }
+
+          Start-Process -FilePath $anydesk -ArgumentList "--start" -Wait
+
+          $env:ANYDESK_PASSWORD | & $anydesk --set-password _unattended_access
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "No se pudo configurar el acceso desatendido"
+          }
+
+          Start-Sleep -Seconds 10
+          $id = (& $anydesk --get-id | Out-String).Trim()
+
+          Write-Host "=================================="
+          Write-Host "ANYDESK ID: $id"
+          Write-Host "=================================="
+
+      - name: Instalar Discord
+        shell: pwsh
         run: |
-          if (!$env:TS_AUTHKEY) {
-            throw "Missing Tailscale auth key."
-          }
+          winget install --id Discord.Discord `
+            --exact --silent `
+            --accept-package-agreements `
+            --accept-source-agreements
 
-          $exe = "$env:ProgramFiles\Tailscale\tailscale.exe"
-
-          & $exe up "--authkey=$env:TS_AUTHKEY" "--hostname=gh-runner-$env:GITHUB_RUN_ID"
-
-          $ip = $null
-
-          for ($i = 0; $i -lt 20; $i++) {
-            $result = & $exe ip -4
-
-            if ($result) {
-              $ip = ($result | Select-Object -First 1).Trim()
-            }
-
-            if ($ip) { break }
-
-            Start-Sleep -Seconds 5
-          }
-
-          if (!$ip) {
-            throw "Tailscale IP not assigned."
-          }
-
-          "TAILSCALE_IP=$ip" >> $env:GITHUB_ENV
-
-      - name: Verify RDP
-        shell: powershell
+      - name: Instalar Rokori
+        shell: pwsh
         run: |
-          Write-Host "Tailscale IP: $env:TAILSCALE_IP"
+          $installer = Join-Path $env:GITHUB_WORKSPACE "installers\RokoriStudioInstaller.exe"
 
-          $test = Test-NetConnection `
-            -ComputerName $env:TAILSCALE_IP `
-            -Port 3389
-
-          if (!$test.TcpTestSucceeded) {
-            throw "RDP connection failed."
+          if (!(Test-Path $installer)) {
+            throw "No se encontró el instalador de Rokori"
           }
 
-          Write-Host "RDP connectivity successful!"
+          Start-Process -FilePath $installer -Wait
 
-      - name: Maintain Connection
-        shell: powershell
+      - name: Mantener Windows encendido
+        shell: pwsh
         run: |
-          Write-Host "=== RDP ACCESS ==="
-          Write-Host "Address: $env:TAILSCALE_IP"
-          Write-Host "Username: RDP"
-          Write-Host "Password: configured privately"
-          Write-Host "=================="
-
           while ($true) {
-            Write-Host "[$(Get-Date)] RDP Active"
-            Start-Sleep -Seconds 300
+            Start-Sleep -Seconds 60
           }
           
