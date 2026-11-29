@@ -9,11 +9,11 @@ on:
 
 jobs:
   windows:
-    runs-on: windows-2022
+    runs-on: windows-latest
     timeout-minutes: 360
 
     steps:
-      - name: Descargar el repositorio
+      - name: Descargar repositorio
         uses: actions/checkout@v4
 
       - name: Configurar contraseña de Windows
@@ -22,74 +22,102 @@ jobs:
           RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:RDP_PASSWORD)) {
-            throw "Falta configurar el secreto RDP_PASSWORD"
+            throw "Falta el secreto RDP_PASSWORD"
           }
-
-          $user = $env:USERNAME
-          net user $user $env:RDP_PASSWORD
+          net user $env:USERNAME $env:RDP_PASSWORD
           if ($LASTEXITCODE -ne 0) {
-            throw "No se pudo configurar la contraseña de Windows"
+            throw "No se pudo configurar la contraseña"
           }
 
-      - name: Instalar AnyDesk y activar acceso desatendido
+      - name: Descargar e instalar AnyDesk
+        shell: pwsh
+        run: |
+          $installer = "$env:TEMP\AnyDesk.exe"
+          $destination = "C:\Program Files (x86)\AnyDesk"
+          $anydesk = Join-Path $destination "AnyDesk.exe"
+
+          Write-Host "Descargando AnyDesk..."
+          Invoke-WebRequest `
+            -Uri "https://download.anydesk.com/AnyDesk.exe" `
+            -OutFile $installer
+
+          Write-Host "Iniciando instalación..."
+          $p = Start-Process -FilePath $installer `
+            -ArgumentList "--install `"$destination`" --silent --start-with-win" `
+            -PassThru
+
+          if (-not $p.WaitForExit(120000)) {
+            throw "La instalación de AnyDesk superó los 2 minutos."
+          }
+
+          if (!(Test-Path $anydesk)) {
+            throw "No se encontró AnyDesk instalado."
+          }
+
+          Write-Host "AnyDesk instalado correctamente."
+
+      - name: Configurar acceso desatendido
         shell: pwsh
         env:
           ANYDESK_PASSWORD: ${{ secrets.ANYDESK_PASSWORD }}
         run: |
-          if ([string]::IsNullOrWhiteSpace($env:ANYDESK_PASSWORD)) {
-            throw "Falta configurar el secreto ANYDESK_PASSWORD"
-          }
-
-          $installer = "$env:TEMP\AnyDesk.exe"
-          Invoke-WebRequest "https://download.anydesk.com/AnyDesk.exe" -OutFile $installer
-
-          Start-Process -FilePath $installer `
-            -ArgumentList '--install "C:\Program Files (x86)\AnyDesk" --start-with-win --silent --create-shortcuts' `
-            -Wait
-
           $anydesk = "C:\Program Files (x86)\AnyDesk\AnyDesk.exe"
 
-          if (!(Test-Path $anydesk)) {
-            throw "No se encontró AnyDesk después de instalarlo"
+          if ([string]::IsNullOrWhiteSpace($env:ANYDESK_PASSWORD)) {
+            throw "Falta el secreto ANYDESK_PASSWORD"
           }
 
-          Start-Process -FilePath $anydesk -ArgumentList "--start" -Wait
+          $service = Get-Service -Name AnyDesk -ErrorAction SilentlyContinue
+          if ($service -and $service.Status -ne "Running") {
+            Start-Service -Name AnyDesk
+          }
 
-          $env:ANYDESK_PASSWORD | & $anydesk --set-password _unattended_access
-
+          $env:ANYDESK_PASSWORD | & $anydesk --set-password
           if ($LASTEXITCODE -ne 0) {
-            throw "No se pudo configurar el acceso desatendido"
+            throw "No se pudo configurar el acceso desatendido."
           }
 
-          Start-Sleep -Seconds 10
-          $id = (& $anydesk --get-id | Out-String).Trim()
+          Start-Process -FilePath $anydesk -ArgumentList "--start"
+          Start-Sleep -Seconds 5
 
-          Write-Host "=================================="
-          Write-Host "ANYDESK ID: $id"
-          Write-Host "=================================="
+          $id = (& $anydesk --get-id | Out-String).Trim()
+          if ([string]::IsNullOrWhiteSpace($id)) {
+            throw "No se pudo obtener el ID de AnyDesk."
+          }
+
+          Write-Host "ID de AnyDesk: $id"
 
       - name: Instalar Discord
         shell: pwsh
         run: |
+          Write-Host "Instalando Discord..."
           winget install --id Discord.Discord `
             --exact --silent `
             --accept-package-agreements `
-            --accept-source-agreements
+            --accept-source-agreements `
+            --disable-interactivity
 
-      - name: Instalar Rokori
-        shell: pwsh
-        run: |
-          $installer = Join-Path $env:GITHUB_WORKSPACE "installers\RokoriStudioInstaller.exe"
-
-          if (!(Test-Path $installer)) {
-            throw "No se encontró el instalador de Rokori"
+          if ($LASTEXITCODE -ne 0) {
+            Write-Warning "Discord no pudo instalarse mediante winget."
           }
 
-          Start-Process -FilePath $installer -Wait
-
-      - name: Mantener Windows encendido
+      - name: Iniciar instalador de Rokori
         shell: pwsh
         run: |
+          $rokori = Join-Path $env:GITHUB_WORKSPACE `
+            "installers\RokoriStudioInstaller.exe"
+
+          if (Test-Path $rokori) {
+            Write-Host "Abriendo instalador de Rokori..."
+            Start-Process -FilePath $rokori
+          } else {
+            Write-Warning "No se encontró installers\RokoriStudioInstaller.exe"
+          }
+
+      - name: Mantener Windows activo
+        shell: pwsh
+        run: |
+          Write-Host "Windows está activo."
           while ($true) {
             Start-Sleep -Seconds 60
           }
