@@ -13,45 +13,41 @@ jobs:
       - name: Download Repository
         uses: actions/checkout@v4
 
-      - name: Configure Core RDP Settings
+      - name: Configure RDP
         shell: powershell
         run: |
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0 -Force
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "UserAuthentication" -Value 0 -Force
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "SecurityLayer" -Value 0 -Force
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name fDenyTSConnections -Value 0
 
-          netsh advfirewall firewall delete rule name="RDP-Tailscale"
-          netsh advfirewall firewall add rule name="RDP-Tailscale" dir=in action=allow protocol=TCP localport=3389
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name UserAuthentication -Value 1
 
-          Restart-Service -Name TermService -Force
+          Set-Service TermService -StartupType Automatic
+          Start-Service TermService
+
+          New-NetFirewallRule `
+            -DisplayName "RDP-Tailscale" `
+            -Direction Inbound `
+            -Protocol TCP `
+            -LocalPort 3389 `
+            -RemoteAddress 100.64.0.0/10 `
+            -Action Allow
 
       - name: Create RDP User
         shell: powershell
+        env:
+          RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
         run: |
-          Add-Type -AssemblyName System.Security
-
-          $charSet = @{
-              Upper = [char[]](65..90)
-              Lower = [char[]](97..122)
-              Number = [char[]](48..57)
-              Special = ([char[]](33..47) + [char[]](58..64) + [char[]](91..96) + [char[]](123..126))
+          if ([string]::IsNullOrWhiteSpace($env:RDP_PASSWORD)) {
+            throw "RDP_PASSWORD secret is missing."
           }
 
-          $rawPassword = @()
-          $rawPassword += $charSet.Upper | Get-Random -Count 4
-          $rawPassword += $charSet.Lower | Get-Random -Count 4
-          $rawPassword += $charSet.Number | Get-Random -Count 4
-          $rawPassword += $charSet.Special | Get-Random -Count 4
-
-          $password = -join ($rawPassword | Sort-Object { Get-Random })
-          $securePass = ConvertTo-SecureString $password -AsPlainText -Force
+          $securePass = ConvertTo-SecureString $env:RDP_PASSWORD -AsPlainText -Force
 
           New-LocalUser -Name "RDP" -Password $securePass -AccountNeverExpires
+
           Add-LocalGroupMember -Group "Administrators" -Member "RDP"
           Add-LocalGroupMember -Group "Remote Desktop Users" -Member "RDP"
 
-          Write-Host "::add-mask::$password"
-          "RDP_CREDS=User: RDP | Password: $password" >> $env:GITHUB_ENV
+          Write-Host "RDP user created."
 
       - name: Prepare Rokori Studio
         shell: powershell
@@ -59,116 +55,114 @@ jobs:
           $source = "$env:GITHUB_WORKSPACE\installers\RokoriStudioInstaller.exe"
 
           if (!(Test-Path $source)) {
-              throw "RokoriStudioInstaller.exe not found in installers folder."
+            throw "Rokori installer not found."
           }
 
           New-Item -ItemType Directory -Path "C:\Users\RDP\Downloads" -Force | Out-Null
 
           Copy-Item $source "C:\Users\RDP\Downloads\RokoriStudioInstaller.exe" -Force
 
-      - name: Prepare Discord and Rokori First Login
+      - name: Prepare First Login Apps
         shell: powershell
         run: |
-          $scriptPath = "C:\ProgramData\RDP-FirstLogin.ps1"
+          $script = "C:\ProgramData\RDP-FirstLogin.ps1"
 
           @'
-          $ErrorActionPreference = "Stop"
-
-          $discord = "$env:TEMP\DiscordSetup.exe"
+          $discord = "$env:USERPROFILE\Downloads\DiscordSetup.exe"
           $rokori = "$env:USERPROFILE\Downloads\RokoriStudioInstaller.exe"
 
           try {
-              Invoke-WebRequest -Uri "https://discord.com/api/download?platform=win" -OutFile $discord
-              Start-Process -FilePath $discord -Wait
+            Invoke-WebRequest -Uri "https://discord.com/api/download?platform=win" -OutFile $discord
+            Start-Process $discord
           }
           catch {
-              Write-Output "Discord installation failed: $_"
+            Write-Output "Discord download failed: $_"
           }
 
           if (Test-Path $rokori) {
-              Start-Process -FilePath $rokori
+            Start-Process $rokori
           }
-          else {
-              Write-Output "Rokori installer not found."
-          }
-          '@ | Set-Content -Path $scriptPath -Encoding UTF8
 
-          $action = New-ScheduledTaskAction `
-            -Execute "powershell.exe" `
-            -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$scriptPath`""
+          Unregister-ScheduledTask -TaskName "RDP-FirstLogin-Apps" -Confirm:$false -ErrorAction SilentlyContinue
+          '@ | Set-Content $script -Encoding UTF8
+
+          $action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$script`""
 
           $trigger = New-ScheduledTaskTrigger -AtLogOn -User "$env:COMPUTERNAME\RDP"
 
-          $principal = New-ScheduledTaskPrincipal `
-            -UserId "$env:COMPUTERNAME\RDP" `
-            -LogonType Interactive `
-            -RunLevel Highest
+          $principal = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\RDP" -LogonType Interactive -RunLevel Highest
 
-          Register-ScheduledTask `
-            -TaskName "RDP-FirstLogin-Apps" `
-            -Action $action `
-            -Trigger $trigger `
-            -Principal $principal `
-            -Force | Out-Null
+          Register-ScheduledTask -TaskName "RDP-FirstLogin-Apps" -Action $action -Trigger $trigger -Principal $principal -Force | Out-Null
 
       - name: Install Tailscale
         shell: powershell
         run: |
-          $tsUrl = "https://pkgs.tailscale.com/stable/tailscale-setup-1.82.0-amd64.msi"
-          $installerPath = "$env:TEMP\tailscale.msi"
+          $url = "https://pkgs.tailscale.com/stable/tailscale-setup-1.82.0-amd64.msi"
+          $file = "$env:TEMP\tailscale.msi"
 
-          Invoke-WebRequest -Uri $tsUrl -OutFile $installerPath
+          Invoke-WebRequest -Uri $url -OutFile $file
 
-          Start-Process msiexec.exe -ArgumentList "/i", "`"$installerPath`"", "/quiet", "/norestart" -Wait
+          Start-Process msiexec.exe -ArgumentList "/i", "`"$file`"", "/quiet", "/norestart" -Wait
 
-          Remove-Item $installerPath -Force
+          Remove-Item $file -Force
 
       - name: Establish Tailscale Connection
         shell: powershell
+        env:
+          TS_AUTHKEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
         run: |
-          & "$env:ProgramFiles\Tailscale\tailscale.exe" up --authkey=${{ secrets.TAILSCALE_AUTH_KEY }} --hostname=gh-runner-$env:GITHUB_RUN_ID
-
-          $tsIP = $null
-          $retries = 0
-
-          while (-not $tsIP -and $retries -lt 10) {
-              $tsIP = & "$env:ProgramFiles\Tailscale\tailscale.exe" ip -4
-              Start-Sleep -Seconds 5
-              $retries++
+          if (!$env:TS_AUTHKEY) {
+            throw "Missing Tailscale auth key."
           }
 
-          if (-not $tsIP) {
-              Write-Error "Tailscale IP not assigned."
-              exit 1
+          $exe = "$env:ProgramFiles\Tailscale\tailscale.exe"
+
+          & $exe up "--authkey=$env:TS_AUTHKEY" "--hostname=gh-runner-$env:GITHUB_RUN_ID"
+
+          $ip = $null
+
+          for ($i = 0; $i -lt 20; $i++) {
+            $result = & $exe ip -4
+
+            if ($result) {
+              $ip = ($result | Select-Object -First 1).Trim()
+            }
+
+            if ($ip) { break }
+
+            Start-Sleep -Seconds 5
           }
 
-          "TAILSCALE_IP=$tsIP" >> $env:GITHUB_ENV
+          if (!$ip) {
+            throw "Tailscale IP not assigned."
+          }
 
-      - name: Verify RDP Accessibility
+          "TAILSCALE_IP=$ip" >> $env:GITHUB_ENV
+
+      - name: Verify RDP
         shell: powershell
         run: |
           Write-Host "Tailscale IP: $env:TAILSCALE_IP"
 
-          $testResult = Test-NetConnection -ComputerName $env:TAILSCALE_IP -Port 3389
+          $test = Test-NetConnection -ComputerName $env:TAILSCALE_IP -Port 3389
 
-          if (-not $testResult.TcpTestSucceeded) {
-              Write-Error "RDP connection failed."
-              exit 1
+          if (!$test.TcpTestSucceeded) {
+            throw "RDP connection failed."
           }
 
-          Write-Host "TCP connectivity successful!"
+          Write-Host "RDP connectivity successful!"
 
       - name: Maintain Connection
         shell: powershell
         run: |
-          Write-Host "`n=== RDP ACCESS ==="
+          Write-Host "=== RDP ACCESS ==="
           Write-Host "Address: $env:TAILSCALE_IP"
           Write-Host "Username: RDP"
-          Write-Host "Password: $(echo $env:RDP_CREDS)"
-          Write-Host "==================`n"
+          Write-Host "Password: configured privately"
+          Write-Host "=================="
 
           while ($true) {
-              Write-Host "[$(Get-Date)] RDP Active"
-              Start-Sleep -Seconds 300
+            Write-Host "[$(Get-Date)] RDP Active"
+            Start-Sleep -Seconds 300
           }
           
