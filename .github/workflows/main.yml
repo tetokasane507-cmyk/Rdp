@@ -1,3 +1,4 @@
+
 name: Windows AnyDesk
 
 on:
@@ -29,7 +30,6 @@ jobs:
           }
 
           Write-Host "Instalando AnyDesk..."
-
           $p = Start-Process `
             -FilePath $installer `
             -ArgumentList "--install `"$folder`" --silent --start-with-win" `
@@ -37,62 +37,47 @@ jobs:
 
           if (!$p.WaitForExit(120000)) {
             Stop-Process -Id $p.Id -Force
-            throw "La instalación superó los 2 minutos."
+            throw "Instalación demasiado lenta."
           }
 
           if (!(Test-Path $exe)) {
-            throw "No se encontró AnyDesk instalado."
+            throw "No se encontró AnyDesk."
           }
 
-          Write-Host "AnyDesk instalado correctamente."
+          Write-Host "AnyDesk instalado."
 
       - name: Iniciar servicio
         shell: pwsh
         run: |
-          $service = Get-Service AnyDesk -ErrorAction SilentlyContinue
+          $service = Get-Service AnyDesk -ErrorAction Stop
 
-          if ($service) {
-            if ($service.Status -ne "Running") {
-              Start-Service AnyDesk
-            }
-
-            Write-Host "Servicio: $((Get-Service AnyDesk).Status)"
-          } else {
-            throw "No se encontró el servicio AnyDesk."
+          if ($service.Status -ne "Running") {
+            Start-Service AnyDesk
           }
 
-      - name: Diagnóstico avanzado AnyDesk
+          Write-Host "Servicio activo."
+
+      - name: Comprobar AnyDesk
         shell: pwsh
         run: |
           $exe = "C:\Program Files (x86)\AnyDesk\AnyDesk.exe"
 
-          foreach ($arg in @("--version", "--get-id", "--help")) {
-            Write-Host "===== $arg ====="
+          Write-Host "Comprobando versión..."
+          $version = & $exe --version 2>&1
+          Write-Host "Versión: $version"
 
-            $output = & $exe $arg 2>&1 | Out-String
-            $code = $LASTEXITCODE
-
-            Write-Host "Salida: [$output]"
-            Write-Host "Código de salida: [$code]"
+          if ($LASTEXITCODE -ne 0) {
+            throw "No se pudo consultar la versión."
           }
 
-          Write-Host "===== ARCHIVO ====="
+          Write-Host "Obteniendo ID..."
+          $id = & $exe --get-id 2>&1
 
-          (Get-Item $exe).VersionInfo |
-            Format-List FileVersion, ProductVersion, ProductName
+          if ($LASTEXITCODE -ne 0) {
+            throw "No se pudo obtener el ID."
+          }
 
-          Write-Host "===== SERVICIO ====="
-
-          Get-CimInstance Win32_Service `
-            -Filter "Name='AnyDesk'" |
-            Select-Object Name, State, StartMode, PathName |
-            Format-List
-
-          Write-Host "===== PROCESOS ====="
-
-          Get-Process AnyDesk -ErrorAction SilentlyContinue |
-            Select-Object ProcessName, Id, Path |
-            Format-Table
+          Write-Host "ID AnyDesk: $id"
 
       - name: Instalar Discord
         shell: pwsh
@@ -110,10 +95,10 @@ jobs:
               Write-Warning "Discord no pudo instalarse."
             }
           } else {
-            Write-Warning "Winget no está disponible."
+            Write-Warning "Winget no disponible."
           }
 
-      - name: Iniciar instalador de Rokori
+      - name: Iniciar Rokori
         shell: pwsh
         run: |
           $rokori = Join-Path `
@@ -121,17 +106,16 @@ jobs:
             "installers\RokoriStudioInstaller.exe"
 
           if (Test-Path $rokori) {
-            Write-Host "Iniciando Rokori..."
             Start-Process -FilePath $rokori
+            Write-Host "Rokori iniciado."
           } else {
-            Write-Warning "No se encontró el instalador de Rokori."
+            Write-Warning "No se encontró Rokori."
           }
 
-      - name: Mantener ejecución activa
+      - name: Mantener ejecución
         shell: pwsh
         run: |
-          Write-Host "Windows continúa activo."
-
+          Write-Host "Runner activo."
           while ($true) {
             Start-Sleep -Seconds 60
           }
