@@ -13,12 +13,14 @@ jobs:
       - name: Download Repository
         uses: actions/checkout@v4
 
-      - name: Configure RDP
+      - name: Configure RDP and Windows Login
         shell: powershell
         run: |
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name fDenyTSConnections -Value 0
 
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name UserAuthentication -Value 1
+          # Desactivar NLA para intentar llegar a la pantalla de inicio de Windows.
+          # Reduce la seguridad: mantener el acceso limitado a Tailscale.
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name UserAuthentication -Value 0
 
           Set-Service TermService -StartupType Automatic
           Start-Service TermService
@@ -49,7 +51,7 @@ jobs:
 
           Write-Host "RDP user created."
 
-      - name: Prepare Rokori Studio
+      - name: Prepare Rokori
         shell: powershell
         run: |
           $source = "$env:GITHUB_WORKSPACE\installers\RokoriStudioInstaller.exe"
@@ -62,37 +64,72 @@ jobs:
 
           Copy-Item $source "C:\Users\RDP\Downloads\RokoriStudioInstaller.exe" -Force
 
-      - name: Prepare First Login Apps
+          Write-Host "Rokori installer prepared."
+
+      - name: Prepare Discord and Rokori First Login
         shell: powershell
         run: |
           $script = "C:\ProgramData\RDP-FirstLogin.ps1"
 
           @'
-          $discord = "$env:USERPROFILE\Downloads\DiscordSetup.exe"
-          $rokori = "$env:USERPROFILE\Downloads\RokoriStudioInstaller.exe"
+          $ErrorActionPreference = "Stop"
+
+          $downloads = "$env:USERPROFILE\Downloads"
+          $discord = "$downloads\DiscordSetup.exe"
+          $rokori = "$downloads\RokoriStudioInstaller.exe"
+          $log = "$downloads\RDP-App-Install.log"
+
+          New-Item -ItemType Directory -Path $downloads -Force | Out-Null
 
           try {
-            Invoke-WebRequest -Uri "https://discord.com/api/download?platform=win" -OutFile $discord
-            Start-Process $discord
+              Add-Content $log "Starting application installation..."
+
+              # Discord
+              Invoke-WebRequest `
+                -Uri "https://discord.com/api/download?platform=win" `
+                -OutFile $discord
+
+              Add-Content $log "Starting Discord installer..."
+              Start-Process -FilePath $discord -Wait
+
+              Add-Content $log "Discord installer finished."
+
+              # Rokori
+              if (!(Test-Path $rokori)) {
+                  throw "Rokori installer not found."
+              }
+
+              Add-Content $log "Starting Rokori installer..."
+              Start-Process -FilePath $rokori -Wait
+
+              Add-Content $log "Rokori installer finished."
           }
           catch {
-            Write-Output "Discord download failed: $_"
+              Add-Content $log "INSTALLATION ERROR: $_"
           }
-
-          if (Test-Path $rokori) {
-            Start-Process $rokori
+          finally {
+              Add-Content $log "First login installation task finished."
+              Unregister-ScheduledTask -TaskName "RDP-FirstLogin-Apps" -Confirm:$false -ErrorAction SilentlyContinue
           }
-
-          Unregister-ScheduledTask -TaskName "RDP-FirstLogin-Apps" -Confirm:$false -ErrorAction SilentlyContinue
           '@ | Set-Content $script -Encoding UTF8
 
-          $action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$script`""
+          $action = New-ScheduledTaskAction `
+            -Execute "powershell.exe" `
+            -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$script`""
 
           $trigger = New-ScheduledTaskTrigger -AtLogOn -User "$env:COMPUTERNAME\RDP"
 
-          $principal = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\RDP" -LogonType Interactive -RunLevel Highest
+          $principal = New-ScheduledTaskPrincipal `
+            -UserId "$env:COMPUTERNAME\RDP" `
+            -LogonType Interactive `
+            -RunLevel Highest
 
-          Register-ScheduledTask -TaskName "RDP-FirstLogin-Apps" -Action $action -Trigger $trigger -Principal $principal -Force | Out-Null
+          Register-ScheduledTask `
+            -TaskName "RDP-FirstLogin-Apps" `
+            -Action $action `
+            -Trigger $trigger `
+            -Principal $principal `
+            -Force | Out-Null
 
       - name: Install Tailscale
         shell: powershell
@@ -102,7 +139,9 @@ jobs:
 
           Invoke-WebRequest -Uri $url -OutFile $file
 
-          Start-Process msiexec.exe -ArgumentList "/i", "`"$file`"", "/quiet", "/norestart" -Wait
+          Start-Process msiexec.exe `
+            -ArgumentList "/i", "`"$file`"", "/quiet", "/norestart" `
+            -Wait
 
           Remove-Item $file -Force
 
@@ -144,7 +183,9 @@ jobs:
         run: |
           Write-Host "Tailscale IP: $env:TAILSCALE_IP"
 
-          $test = Test-NetConnection -ComputerName $env:TAILSCALE_IP -Port 3389
+          $test = Test-NetConnection `
+            -ComputerName $env:TAILSCALE_IP `
+            -Port 3389
 
           if (!$test.TcpTestSucceeded) {
             throw "RDP connection failed."
